@@ -13,9 +13,7 @@ namespace LinearSystemsWinFormsMono
     {
         private DataGridView inputGrid;
         private DataGridView resultsGrid;
-        private HScrollBar resultsHorizontalScrollBar;
-        private int visibleVectorColumnCount = 1;
-        private bool updatingResultsScroll;
+        private Panel resultsGridHost;
         private CheckBox gaussianMethodCheckBox;
         private CheckBox gaussJordanMethodCheckBox;
         private CheckBox cramerMethodCheckBox;
@@ -223,17 +221,19 @@ namespace LinearSystemsWinFormsMono
             resultsLayout.Margin = new Padding(0);
             resultsLayout.Padding = new Padding(0);
             resultsLayout.ColumnCount = 1;
-            resultsLayout.RowCount = 2;
+            resultsLayout.RowCount = 1;
             resultsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             resultsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            resultsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
 
-            Panel resultsGridHost = new Panel();
+            resultsGridHost = new Panel();
             resultsGridHost.Dock = DockStyle.Fill;
             resultsGridHost.BackColor = SurfaceColor;
 
             resultsGrid = new DataGridView();
             ConfigureGrid(resultsGrid, true);
+            // Native DataGridView scrolling keeps the scrollbar synchronized with
+            // the actual column layout under Mono, including all diagnostic and X columns.
+            resultsGrid.Dock = DockStyle.Fill;
             resultsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             resultsGrid.Visible = false;
             resultsGrid.AllowUserToAddRows = false;
@@ -241,11 +241,10 @@ namespace LinearSystemsWinFormsMono
             resultsGrid.ReadOnly = true;
             resultsGrid.RowHeadersVisible = false;
             resultsGrid.RowTemplate.Height = 36;
-            // X-столбцы переключаются собственной полосой под таблицей:
-            // это надёжнее встроенной горизонтальной прокрутки в Mono WinForms.
-            resultsGrid.ScrollBars = ScrollBars.Vertical;
-            resultsGrid.SizeChanged += delegate { UpdateResultsHorizontalScroll(); };
-            resultsGridHost.SizeChanged += delegate { UpdateResultsHorizontalScroll(); };
+            resultsGrid.ShowCellToolTips = true;
+            // Only three method rows are displayed, so vertical scrolling is unnecessary.
+            // The native horizontal scrollbar scrolls every result column, from Method to XN.
+            resultsGrid.ScrollBars = ScrollBars.Horizontal;
             resultsGridHost.Controls.Add(resultsGrid);
 
             resultsPlaceholder = new Label();
@@ -258,43 +257,8 @@ namespace LinearSystemsWinFormsMono
             resultsGridHost.Controls.Add(resultsPlaceholder);
             resultsPlaceholder.BringToFront();
 
-            Panel horizontalScrollPanel = new Panel();
-            horizontalScrollPanel.Dock = DockStyle.Fill;
-            horizontalScrollPanel.BackColor = Color.FromArgb(247, 248, 249);
-            horizontalScrollPanel.Padding = new Padding(7, 3, 7, 3);
-
-            TableLayoutPanel horizontalScrollLayout = new TableLayoutPanel();
-            horizontalScrollLayout.Dock = DockStyle.Fill;
-            horizontalScrollLayout.Margin = new Padding(0);
-            horizontalScrollLayout.Padding = new Padding(0);
-            horizontalScrollLayout.ColumnCount = 2;
-            horizontalScrollLayout.RowCount = 1;
-            horizontalScrollLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105F));
-            horizontalScrollLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            horizontalScrollLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-
-            Label horizontalScrollLabel = new Label();
-            horizontalScrollLabel.Text = "Столбцы X:";
-            horizontalScrollLabel.Dock = DockStyle.Fill;
-            horizontalScrollLabel.TextAlign = ContentAlignment.MiddleLeft;
-            horizontalScrollLabel.ForeColor = MutedTextColor;
-            horizontalScrollLabel.Font = new Font(Font.FontFamily, 8.5F, FontStyle.Regular);
-
-            resultsHorizontalScrollBar = new HScrollBar();
-            resultsHorizontalScrollBar.Dock = DockStyle.Fill;
-            resultsHorizontalScrollBar.Minimum = 0;
-            resultsHorizontalScrollBar.Maximum = 0;
-            resultsHorizontalScrollBar.SmallChange = 1;
-            resultsHorizontalScrollBar.LargeChange = 1;
-            resultsHorizontalScrollBar.Enabled = false;
-            resultsHorizontalScrollBar.Visible = true;
-            resultsHorizontalScrollBar.ValueChanged += OnResultsHorizontalScrollChanged;
-            horizontalScrollLayout.Controls.Add(horizontalScrollLabel, 0, 0);
-            horizontalScrollLayout.Controls.Add(resultsHorizontalScrollBar, 1, 0);
-            horizontalScrollPanel.Controls.Add(horizontalScrollLayout);
-
             resultsLayout.Controls.Add(resultsGridHost, 0, 0);
-            resultsLayout.Controls.Add(horizontalScrollPanel, 0, 1);
+
             resultsCardLayout.Controls.Add(resultsLayout, 0, 0);
 
             Panel resultsFooter = new Panel();
@@ -316,11 +280,7 @@ namespace LinearSystemsWinFormsMono
             Controls.Add(root);
             Controls.Add(status);
             Controls.Add(menu);
-            Shown += delegate
-            {
-                AdjustInputSplitDistance();
-                UpdateResultsHorizontalScroll();
-            };
+            Shown += delegate { AdjustInputSplitDistance(); };
             MainMenuStrip = menu;
             menu.Dock = DockStyle.Top;
             status.Dock = DockStyle.Bottom;
@@ -693,106 +653,141 @@ namespace LinearSystemsWinFormsMono
                 for (int i = 0; i < n; i++)
                     values.Add(result.Success && result.X != null ? NumberParser.Format(result.X[i]) : "—");
                 int rowIndex = resultsGrid.Rows.Add(values.ToArray());
+                // Keep the full diagnostic available as a tooltip as well as in the
+                // auto-sized status column (useful when the table is horizontally scrolled).
+                resultsGrid.Rows[rowIndex].Cells[3].ToolTipText = status;
                 if (!result.Success)
                     resultsGrid.Rows[rowIndex].DefaultCellStyle.ForeColor = Color.Firebrick;
                 else if (!string.IsNullOrEmpty(result.Warning))
                     resultsGrid.Rows[rowIndex].DefaultCellStyle.ForeColor = Color.FromArgb(155, 96, 22);
             }
 
-            // Fixed widths are used instead of Fill to avoid Mono WinForms sizing
-            // differences and to make the visible X-column window predictable.
-            resultsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-            int methodWidth = 155;
-            int timeWidth = 110;
-            int residualWidth = 150;
-            int xWidth = 92;
-            int statusWidth = 330;
-
-            if (n <= 5)
+            // Give the final numeric column a little extra inner padding. Some Mono
+            // WinForms themes clip right-aligned text against the viewport edge even
+            // when the native horizontal scrollbar reports its maximum position.
+            if (n > 0)
             {
-                int usable = Math.Max(0, resultsGrid.ClientSize.Width - 22);
-                int fixedWithoutStatus = methodWidth + timeWidth + residualWidth + n * xWidth;
-                statusWidth = Math.Max(280, Math.Min(560, usable - fixedWithoutStatus));
+                DataGridViewColumn lastValueColumn = resultsGrid.Columns[3 + n];
+                lastValueColumn.DefaultCellStyle.Padding = new Padding(0, 0, 12, 0);
             }
+
+            // Add a small, empty trailing column. It creates real scrollable extent
+            // after XN, so Mono's native scrollbar can move the last data column fully
+            // inside the viewport instead of stopping at its clipped right edge.
+            AddResultScrollTailColumn();
+
+            // Size every data column to its longest displayed value (including the header).
+            // Avoid DataGridView AutoSize modes: Mono WinForms handles them inconsistently.
+            resultsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            AutoSizeResultColumnsToContent();
 
             foreach (DataGridViewColumn column in resultsGrid.Columns)
-            {
-                if (column.Name == "Method") column.Width = methodWidth;
-                else if (column.Name == "Time") column.Width = timeWidth;
-                else if (column.Name == "Residual") column.Width = residualWidth;
-                else if (column.Name == "Status") column.Width = statusWidth;
-                else column.Width = xWidth;
-            }
-
-            // First four service columns remain visible while the external bar
-            // switches the visible window of X1...XN columns.
-            for (int i = 0; i < Math.Min(4, resultsGrid.Columns.Count); i++)
-                resultsGrid.Columns[i].Frozen = true;
+                column.Frozen = false;
 
             resultsGrid.Visible = true;
             resultsPlaceholder.Visible = false;
-            if (resultsHorizontalScrollBar != null) resultsHorizontalScrollBar.Value = 0;
             int successes = results.Count(r => r.Success);
             int warnings = results.Count(r => r.Success && !string.IsNullOrEmpty(r.Warning));
             resultsSummaryLabel.Text = "Рассчитано методов: " + results.Count + "; успешно: " + successes +
                 "; предупреждений: " + warnings + ". Невязка = max |A·X+B|.";
-            UpdateResultsHorizontalScroll();
+            resultsGrid.PerformLayout();
+            resultsGrid.Invalidate();
         }
 
-        private void UpdateResultsHorizontalScroll()
+        private void AutoSizeResultColumnsToContent()
         {
-            if (resultsGrid == null || resultsHorizontalScrollBar == null || resultsGrid.Columns.Count < 5)
+            if (resultsGrid == null || resultsGrid.Columns.Count == 0)
                 return;
 
-            const int firstVectorColumn = 4;
-            const int vectorColumnWidth = 92;
-            int serviceWidth = 0;
-            for (int i = 0; i < Math.Min(firstVectorColumn, resultsGrid.Columns.Count); i++)
-                serviceWidth += resultsGrid.Columns[i].Width;
+            // Measure using both TextRenderer and GDI+ Graphics. Mono's DataGridView
+            // painting can use slightly different text metrics from TextRenderer alone;
+            // taking the larger measurement avoids clipping the final digits of G17.
+            using (Graphics graphics = resultsGrid.CreateGraphics())
+            {
+                foreach (DataGridViewColumn column in resultsGrid.Columns)
+                {
+                    if (column.Name == "__ScrollTail")
+                        continue;
 
-            int vectorCount = resultsGrid.Columns.Count - firstVectorColumn;
-            int availableWidth = Math.Max(vectorColumnWidth,
-                resultsGrid.ClientSize.Width - serviceWidth - SystemInformation.VerticalScrollBarWidth - 8);
-            visibleVectorColumnCount = Math.Max(1, availableWidth / vectorColumnWidth);
-            visibleVectorColumnCount = Math.Min(vectorCount, visibleVectorColumnCount);
-            int maxOffset = Math.Max(0, vectorCount - visibleVectorColumnCount);
-            int previousValue = resultsHorizontalScrollBar.Value;
+                    Font headerFont = resultsGrid.ColumnHeadersDefaultCellStyle.Font ?? resultsGrid.Font;
+                    int widest = MeasureResultText(column.HeaderText, headerFont, graphics);
+                    int widestCellPadding = resultsGrid.DefaultCellStyle.Padding.Horizontal;
 
-            updatingResultsScroll = true;
+                    foreach (DataGridViewRow row in resultsGrid.Rows)
+                    {
+                        if (column.Index >= row.Cells.Count) continue;
+                        DataGridViewCell cell = row.Cells[column.Index];
+                        string text = cell.FormattedValue == null
+                            ? string.Empty
+                            : Convert.ToString(cell.FormattedValue, CultureInfo.CurrentCulture);
+                        DataGridViewCellStyle inherited = cell.InheritedStyle;
+                        Font font = inherited.Font ?? resultsGrid.DefaultCellStyle.Font ?? resultsGrid.Font;
+                        widest = Math.Max(widest, MeasureResultText(text, font, graphics));
+                        widestCellPadding = Math.Max(widestCellPadding, inherited.Padding.Horizontal);
+                        // Preserve the complete value as a tooltip as a fallback for
+                        // unusually narrow windows or platform-specific font rendering.
+                        if (column.Name.StartsWith("X", StringComparison.Ordinal))
+                            cell.ToolTipText = text;
+                    }
+
+                    int headerPadding = resultsGrid.ColumnHeadersDefaultCellStyle.Padding.Horizontal;
+                    int borderAllowance = resultsGrid.CellBorderStyle == DataGridViewCellBorderStyle.None ? 0 : 4;
+                    // Extra 18 px is a deliberate Mono safety margin for glyph overhang,
+                    // right-aligned numeric cells and theme-specific grid borders.
+                    int desiredWidth = widest + Math.Max(widestCellPadding, headerPadding) + borderAllowance + 28;
+                    desiredWidth = Math.Min(60000, desiredWidth);
+                    column.Width = Math.Max(column.MinimumWidth, desiredWidth);
+                }
+            }
+        }
+
+        private void AddResultScrollTailColumn()
+        {
+            DataGridViewTextBoxColumn tail = new DataGridViewTextBoxColumn();
+            tail.Name = "__ScrollTail";
+            tail.HeaderText = string.Empty;
+            tail.Width = 36;
+            tail.MinimumWidth = 36;
+            tail.ReadOnly = true;
+            tail.SortMode = DataGridViewColumnSortMode.NotSortable;
+            tail.Resizable = DataGridViewTriState.False;
+            tail.DefaultCellStyle.BackColor = SurfaceColor;
+            tail.DefaultCellStyle.SelectionBackColor = SurfaceColor;
+            tail.DefaultCellStyle.SelectionForeColor = TextColor;
+            tail.DefaultCellStyle.Padding = new Padding(0);
+            resultsGrid.Columns.Add(tail);
+        }
+
+        private static int MeasureResultText(string text, Font font, Graphics graphics)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+
+            int textRendererWidth = 0;
+            int graphicsWidth = 0;
             try
             {
-                resultsHorizontalScrollBar.Minimum = 0;
-                resultsHorizontalScrollBar.SmallChange = 1;
-                resultsHorizontalScrollBar.LargeChange = Math.Max(1, visibleVectorColumnCount);
-                // WinForms ScrollBar's effective maximum equals Maximum-LargeChange+1.
-                resultsHorizontalScrollBar.Maximum = maxOffset + resultsHorizontalScrollBar.LargeChange - 1;
-                resultsHorizontalScrollBar.Value = Math.Min(previousValue, maxOffset);
-                resultsHorizontalScrollBar.Enabled = resultsGrid.Visible && maxOffset > 0;
-                resultsHorizontalScrollBar.Visible = true;
-                ApplyVisibleVectorColumns();
+                Size measured = TextRenderer.MeasureText(text, font,
+                    new Size(60000, 1000), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                textRendererWidth = measured.Width;
             }
-            finally { updatingResultsScroll = false; }
-        }
-
-        private void OnResultsHorizontalScrollChanged(object sender, EventArgs e)
-        {
-            if (updatingResultsScroll) return;
-            ApplyVisibleVectorColumns();
-        }
-
-        private void ApplyVisibleVectorColumns()
-        {
-            if (resultsGrid == null || resultsHorizontalScrollBar == null || resultsGrid.Columns.Count <= 4)
-                return;
-
-            int firstVisible = 4 + resultsHorizontalScrollBar.Value;
-            int lastVisibleExclusive = firstVisible + visibleVectorColumnCount;
-            for (int i = 4; i < resultsGrid.Columns.Count; i++)
+            catch
             {
-                bool shouldBeVisible = i >= firstVisible && i < lastVisibleExclusive;
-                if (resultsGrid.Columns[i].Visible != shouldBeVisible)
-                    resultsGrid.Columns[i].Visible = shouldBeVisible;
+                // Graphics.MeasureString below remains available on Mono/GDI+.
             }
+
+            try
+            {
+                SizeF measured = graphics.MeasureString(text, font, 60000,
+                    StringFormat.GenericTypographic);
+                graphicsWidth = (int)Math.Ceiling(measured.Width);
+            }
+            catch
+            {
+                // Conservative estimate for unusual headless/theme configurations.
+                graphicsWidth = (int)Math.Ceiling(text.Length * font.SizeInPoints * 96.0 / 72.0 * 0.72);
+            }
+
+            return Math.Max(textRendererWidth, graphicsWidth);
         }
 
         private void AddResultColumn(string name, string header, int width, float fillWeight)
@@ -1011,14 +1006,6 @@ namespace LinearSystemsWinFormsMono
                 resultsGrid.Columns.Clear();
                 resultsGrid.Rows.Clear();
                 resultsGrid.Visible = false;
-            }
-            if (resultsHorizontalScrollBar != null)
-            {
-                resultsHorizontalScrollBar.Value = 0;
-                resultsHorizontalScrollBar.LargeChange = 1;
-                resultsHorizontalScrollBar.Maximum = 0;
-                resultsHorizontalScrollBar.Enabled = false;
-                resultsHorizontalScrollBar.Visible = true;
             }
             if (resultsPlaceholder != null) resultsPlaceholder.Visible = true;
             if (resultsSummaryLabel != null)

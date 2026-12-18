@@ -342,29 +342,31 @@ namespace LinearSystemsWinFormsMono
 
         private static LinearSystemData ParseCsvMatrix(string csv)
         {
-            char delimiter = DetectDelimiter(csv);
-            List<List<string>> rows = ParseDelimitedText(csv, delimiter);
-            return ParseTable(rows);
-        }
+            if (string.IsNullOrWhiteSpace(csv))
+                throw new InvalidDataException("CSV-файл пуст.");
 
-        private static char DetectDelimiter(string text)
-        {
-            string firstLine = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+            // Не выбираем разделитель по числу символов в первой строке:
+            // запятая может быть десятичным разделителем внутри чисел.
+            // Вместо этого проверяем каждый распространённый разделитель
+            // по полной структуре таблицы и числовому содержимому.
             char[] candidates = new char[] { '\t', ';', ',' };
-            char best = ',';
-            int bestCount = -1;
-            foreach (char candidate in candidates)
+            List<string> errors = new List<string>();
+            foreach (char delimiter in candidates)
             {
-                int count = 0;
-                bool quoted = false;
-                for (int i = 0; i < firstLine.Length; i++)
+                List<List<string>> rows = ParseDelimitedText(csv, delimiter);
+                try
                 {
-                    if (firstLine[i] == '"') quoted = !quoted;
-                    else if (!quoted && firstLine[i] == candidate) count++;
+                    return ParseTable(rows);
                 }
-                if (count > bestCount) { bestCount = count; best = candidate; }
+                catch (InvalidDataException ex)
+                {
+                    errors.Add(ex.Message);
+                }
             }
-            return best;
+
+            string detail = errors.Count == 0 ? "Не удалось прочитать строки таблицы." : errors[errors.Count - 1];
+            throw new InvalidDataException(
+                "Не удалось определить разделитель CSV или распознать матрицу. Поддерживаются TAB, точка с запятой и запятая; для десятичной запятой обычно используется разделитель ';'. " + detail);
         }
 
         private static List<List<string>> ParseDelimitedText(string text, char delimiter)

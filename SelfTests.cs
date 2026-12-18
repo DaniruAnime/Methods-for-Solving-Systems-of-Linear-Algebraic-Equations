@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text;
 
 namespace LinearSystemsWinFormsMono
 {
@@ -15,6 +17,9 @@ namespace LinearSystemsWinFormsMono
             failures += TestScaledSystem();
             failures += TestNearSingularWarning();
             failures += TestMaximumSizeSystem();
+            failures += TestCramerDeterminantScaling();
+            failures += TestCsvDecimalComma();
+            failures += TestCsvDecimalDot();
             Console.WriteLine(failures == 0 ? "SELF-TEST: все проверки пройдены." : "SELF-TEST: ошибок: " + failures);
             return failures;
         }
@@ -141,6 +146,75 @@ namespace LinearSystemsWinFormsMono
                 cramer.Message.IndexOf("определитель", StringComparison.OrdinalIgnoreCase) >= 0;
             Print("Несовместная система", ok, "Ожидается сообщение об отсутствии решений.");
             return ok ? 0 : 1;
+        }
+
+
+        private static int TestCramerDeterminantScaling()
+        {
+            // det(A) = 2e-400 и 2e400 соответственно: обычное перемножение
+            // ведущих элементов double обнуляет первый и переполняет второй.
+            LinearSystemData tiny = new LinearSystemData(
+                new double[,] { { 1e-200, 0.0 }, { 0.0, 2e-200 } },
+                new double[] { -1e-200, -4e-200 });
+            LinearSystemData huge = new LinearSystemData(
+                new double[,] { { 1e200, 0.0 }, { 0.0, 2e200 } },
+                new double[] { -1e200, -4e200 });
+
+            SolveResult tinyResult = LinearSystemSolver.SolveCramer(tiny);
+            SolveResult hugeResult = LinearSystemSolver.SolveCramer(huge);
+            bool tinyOk = tinyResult.Success && Math.Abs(tinyResult.X[0] - 1.0) < 1e-10 &&
+                Math.Abs(tinyResult.X[1] - 2.0) < 1e-10 && tinyResult.ResidualInfinityNorm <= 1e-210;
+            bool hugeOk = hugeResult.Success && Math.Abs(hugeResult.X[0] - 1.0) < 1e-10 &&
+                Math.Abs(hugeResult.X[1] - 2.0) < 1e-10 && hugeResult.ResidualInfinityNorm <= 1e190;
+            Print("Крамер: масштабирование определителей (underflow)", tinyOk, tinyResult.Message);
+            Print("Крамер: масштабирование определителей (overflow)", hugeOk, hugeResult.Message);
+            return (tinyOk ? 0 : 1) + (hugeOk ? 0 : 1);
+        }
+
+        private static int TestCsvDecimalComma()
+        {
+            string csv = "A1;A2;B\r\n1,5;2,5;-5,0\r\n3,5;4,5;-6,0\r\n";
+            return CheckCsvImport("CSV: десятичная запятая и разделитель ';'", csv,
+                new double[,] { { 1.5, 2.5 }, { 3.5, 4.5 } }, new double[] { -5.0, -6.0 });
+        }
+
+        private static int TestCsvDecimalDot()
+        {
+            string csv = "A1,A2,B\n1.5,2.5,-5.0\n3.5,4.5,-6.0\n";
+            return CheckCsvImport("CSV: десятичная точка и разделитель ','", csv,
+                new double[,] { { 1.5, 2.5 }, { 3.5, 4.5 } }, new double[] { -5.0, -6.0 });
+        }
+
+        private static int CheckCsvImport(string name, string csv, double[,] expectedA, double[] expectedB)
+        {
+            string path = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(path, csv, new UTF8Encoding(false));
+                LinearSystemData imported = SpreadsheetExchange.ImportCsv(path);
+                bool ok = imported.Size == expectedB.Length;
+                if (ok)
+                {
+                    for (int row = 0; row < imported.Size; row++)
+                    {
+                        if (Math.Abs(imported.B[row] - expectedB[row]) > 1e-12) ok = false;
+                        for (int col = 0; col < imported.Size; col++)
+                            if (Math.Abs(imported.A[row, col] - expectedA[row, col]) > 1e-12) ok = false;
+                    }
+                }
+                Print(name, ok, ok ? "Матрица A и вектор B импортированы корректно." : "Импортированные значения не совпали с ожидаемыми.");
+                return ok ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                Print(name, false, ex.Message);
+                return 1;
+            }
+            finally
+            {
+                try { if (File.Exists(path)) File.Delete(path); }
+                catch { }
+            }
         }
 
         private static int CheckAllMethods(string name, LinearSystemData data, double[] expected, double tolerance)

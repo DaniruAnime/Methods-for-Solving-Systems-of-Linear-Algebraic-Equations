@@ -82,7 +82,8 @@ namespace LinearSystemsWinFormsMono
 
         private sealed class DeterminantOutput
         {
-            public double Value;
+            public int Sign;
+            public double LogAbsValue;
             public bool Singular;
             public double MinimumPivotRatio;
         }
@@ -319,23 +320,46 @@ namespace LinearSystemsWinFormsMono
         {
             int n = data.Size;
             DeterminantOutput denominator = Determinant(data.A, RankTolerance);
-            if (denominator.Singular || denominator.Value == 0.0)
+            if (denominator.Singular)
                 throw new InvalidOperationException("Определитель матрицы A равен нулю или численно близок к нулю. Метод Крамера применим только при det(A) ≠ 0; используйте методы Гаусса для классификации системы.");
 
             double[] rhs = new double[n];
             for (int i = 0; i < n; i++) rhs[i] = -data.B[i];
 
             double[] x = new double[n];
+            string warning = BuildPivotWarning(denominator.MinimumPivotRatio);
+            double minimumLog = Math.Log(double.Epsilon);
+            double maximumLog = Math.Log(double.MaxValue);
             for (int col = 0; col < n; col++)
             {
                 double[,] replaced = (double[,])data.A.Clone();
                 for (int row = 0; row < n; row++) replaced[row, col] = rhs[row];
                 DeterminantOutput numerator = Determinant(replaced, 0.0);
-                x[col] = numerator.Singular ? 0.0 : numerator.Value / denominator.Value;
+
+                if (numerator.Singular)
+                {
+                    x[col] = 0.0;
+                    continue;
+                }
+
+                // Отношение определителей вычисляется через логарифмы, чтобы избежать
+                // переполнения/обнуления промежуточных det(A_i) и det(A).
+                double logRatio = numerator.LogAbsValue - denominator.LogAbsValue;
+                if (logRatio < minimumLog)
+                {
+                    x[col] = 0.0;
+                    AppendWarningText(ref warning,
+                        "Компонента X" + (col + 1) + " меньше минимального положительного значения типа double и округлена до нуля.");
+                    continue;
+                }
+                if (logRatio > maximumLog)
+                    throw new ArithmeticException("Компонента X" + (col + 1) + " выходит за диапазон представимых значений double.");
+
+                double magnitude = Math.Exp(logRatio);
+                x[col] = numerator.Sign * denominator.Sign * magnitude;
                 EnsureFinite(x[col]);
             }
 
-            string warning = BuildPivotWarning(denominator.MinimumPivotRatio);
             if (n >= 25)
                 AppendWarningText(ref warning, "Для N ≥ 25 метод Крамера может заметно уступать по времени методам исключения.");
             return new CalculationOutput(x, warning);
@@ -346,38 +370,54 @@ namespace LinearSystemsWinFormsMono
             int n = matrix.GetLength(0);
             double[,] work = (double[,])matrix.Clone();
             double[] rowScales = GetRowScales(matrix);
-            double determinant = 1.0;
+            double logAbsValue = 0.0;
             int sign = 1;
             double minimumPivotRatio = double.MaxValue;
 
+            // Нормируем каждую строку отдельно. Это не меняет отношение
+            // определителей в правиле Крамера, но уменьшает риск overflow/underflow.
+            for (int row = 0; row < n; row++)
+            {
+                double scale = rowScales[row];
+                if (scale == 0.0)
+                    return new DeterminantOutput { Sign = 0, LogAbsValue = double.NegativeInfinity, Singular = true, MinimumPivotRatio = 0.0 };
+
+                logAbsValue += Math.Log(scale);
+                for (int col = 0; col < n; col++)
+                {
+                    work[row, col] /= scale;
+                    EnsureFinite(work[row, col]);
+                }
+            }
+
+            // Частичный выбор ведущего элемента для нормированных строк.
             for (int col = 0; col < n; col++)
             {
                 int pivotRow = col;
-                double bestRatio = 0.0;
+                double bestPivot = 0.0;
                 for (int row = col; row < n; row++)
                 {
-                    double ratio = rowScales[row] == 0.0 ? 0.0 : Math.Abs(work[row, col]) / rowScales[row];
-                    if (ratio > bestRatio)
+                    double candidate = Math.Abs(work[row, col]);
+                    if (candidate > bestPivot)
                     {
-                        bestRatio = ratio;
+                        bestPivot = candidate;
                         pivotRow = row;
                     }
                 }
 
-                if (bestRatio <= pivotTolerance)
-                    return new DeterminantOutput { Value = 0.0, Singular = true, MinimumPivotRatio = 0.0 };
+                if (bestPivot <= pivotTolerance)
+                    return new DeterminantOutput { Sign = 0, LogAbsValue = double.NegativeInfinity, Singular = true, MinimumPivotRatio = 0.0 };
 
-                minimumPivotRatio = Math.Min(minimumPivotRatio, bestRatio);
+                minimumPivotRatio = Math.Min(minimumPivotRatio, bestPivot);
                 if (pivotRow != col)
                 {
                     SwapRows(work, pivotRow, col, n);
-                    SwapValues(rowScales, pivotRow, col);
                     sign = -sign;
                 }
 
                 double pivot = work[col, col];
-                determinant *= pivot;
-                EnsureFinite(determinant);
+                if (pivot < 0.0) sign = -sign;
+                logAbsValue += Math.Log(Math.Abs(pivot));
                 for (int row = col + 1; row < n; row++)
                 {
                     double factor = work[row, col] / pivot;
@@ -390,12 +430,14 @@ namespace LinearSystemsWinFormsMono
                 }
             }
 
-            determinant *= sign;
-            EnsureFinite(determinant);
+            if (double.IsNaN(logAbsValue) || double.IsInfinity(logAbsValue))
+                throw new ArithmeticException("Не удалось устойчиво вычислить определитель из-за масштаба коэффициентов.");
+
             return new DeterminantOutput
             {
-                Value = determinant,
-                Singular = determinant == 0.0,
+                Sign = sign,
+                LogAbsValue = logAbsValue,
+                Singular = false,
                 MinimumPivotRatio = minimumPivotRatio
             };
         }
